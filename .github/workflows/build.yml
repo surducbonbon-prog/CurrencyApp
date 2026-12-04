@@ -20,7 +20,7 @@ jobs:
         run: |
           python3 -m py_compile main.py
           mkdir -p work cache
-          cp main.py buildozer.spec work/
+          cp main.py buildozer.spec work/; if [ -f icon.png ]; then cp icon.png work/; fi
           python3 - <<'PY'
           import configparser
           from pathlib import Path
