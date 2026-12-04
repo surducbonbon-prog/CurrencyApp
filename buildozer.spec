@@ -1,11 +1,12 @@
 [app]
 title = Money Mood
+icon.filename = icon.png
 package.name = currencyexchange
 package.domain = org.personal
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
-version = 2.0
-requirements = python3,kivy,openssl,certifi
+version = 2.3
+requirements = python3,kivy,openssl,certifi,pyjnius
 orientation = portrait
 fullscreen = 0
 android.permissions = INTERNET

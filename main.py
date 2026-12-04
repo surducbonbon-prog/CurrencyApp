@@ -1,4 +1,4 @@
-# Money Mood 2.0 - Android / Kivy
+# Money Mood 2.2 - Android / Kivy
 # Background is the photo supplied by the owner, embedded below.
 import base64
 import json
@@ -86,7 +86,7 @@ def fetch():
     # Explicit, verified CA bundle fixes the common Android OpenSSL trust-store issue.
     import certifi
     context=ssl.create_default_context(cafile=certifi.where())
-    req=Request(API,headers={'Accept':'application/json','User-Agent':'MoneyMood/2.0'})
+    req=Request(API,headers={'Accept':'application/json','User-Agent':'MoneyMood/2.2'})
     with urlopen(req,timeout=20,context=context) as r:
         raw=r.read(1024*1024+1)
     if len(raw)>1024*1024: raise ValueError('Response too large')
@@ -109,6 +109,78 @@ if __name__ == '__main__':
     from kivy.uix.scrollview import ScrollView
     from kivy.uix.textinput import TextInput
     from kivy.uix.widget import Widget
+
+    from kivy.utils import platform
+    from kivy.logger import Logger
+
+    def safe_padding(insets=None):
+        # Insets are Android screen pixels, just like Kivy widget coordinates.
+        if insets is None:
+            return [dp(14), dp(38), dp(14), dp(58)]
+        left, top, right, bottom = insets
+        return [max(dp(14), left + dp(8)),
+                max(dp(14), top + dp(8)),
+                max(dp(14), right + dp(8)),
+                max(dp(14), bottom + dp(8))]
+
+    def hide_android_navigation():
+        """Immersive mode, with reserved space even while system bars reappear."""
+        if platform != 'android':
+            return
+        try:
+            from android.runnable import run_on_ui_thread
+            from jnius import autoclass
+
+            @run_on_ui_thread
+            def apply():
+                safe = None
+                try:
+                    activity = autoclass('org.kivy.android.PythonActivity').mActivity
+                    if activity is None:
+                        return
+                    window = activity.getWindow()
+                    decor = window.getDecorView()
+                    sdk = autoclass('android.os.Build$VERSION').SDK_INT
+                    if sdk >= 30:
+                        types = autoclass('android.view.WindowInsets$Type')
+                        window.setDecorFitsSystemWindows(False)
+                        controller = window.getInsetsController()
+                        if controller is not None:
+                            controller.setSystemBarsBehavior(2)
+                            controller.hide(types.systemBars())
+                        else:
+                            decor.setSystemUiVisibility(decor.getSystemUiVisibility() | 5894)
+                    else:
+                        # LAYOUT_STABLE | LAYOUT_HIDE_NAVIGATION | LAYOUT_FULLSCREEN
+                        # | HIDE_NAVIGATION | FULLSCREEN | IMMERSIVE_STICKY
+                        decor.setSystemUiVisibility(decor.getSystemUiVisibility() | 5894)
+                    insets = decor.getRootWindowInsets()
+                    if insets is not None:
+                        if sdk >= 30:
+                            rect = insets.getInsetsIgnoringVisibility(types.systemBars() | types.displayCutout())
+                            safe = (rect.left, rect.top, rect.right, rect.bottom)
+                        else:
+                            safe = (insets.getStableInsetLeft(), insets.getStableInsetTop(),
+                                    insets.getStableInsetRight(), insets.getStableInsetBottom())
+                            if sdk >= 28:
+                                cutout = insets.getDisplayCutout()
+                                if cutout is not None:
+                                    safe = tuple(max(x,y) for x,y in zip(safe, (cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(), cutout.getSafeInsetRight(), cutout.getSafeInsetBottom())))
+                    # Some devices return zero before layout. Keep conservative
+                    # margins in that case, rather than allowing an overlap.
+                    if safe is not None and (safe[1] <= 0 or safe[3] <= 0):
+                        safe = None
+                except Exception as exc:
+                    Logger.warning('MoneyMood: Android fullscreen unavailable: %s', exc)
+                finally:
+                    def update_padding(dt):
+                        app = App.get_running_app()
+                        if app is not None and hasattr(app, 'layer'):
+                            app.layer.padding = safe_padding(safe)
+                    Clock.schedule_once(update_padding, 0)
+            apply()
+        except Exception as exc:
+            Logger.warning('MoneyMood: Android fullscreen setup unavailable: %s', exc)
 
     def rgba(h,a=1):
         h=h.lstrip('#'); return tuple(int(h[i:i+2],16)/255 for i in (0,2,4))+(a,)
@@ -145,7 +217,12 @@ if __name__ == '__main__':
         b=vbox(spacing=6); b.size_hint_y=None; b.bind(minimum_height=b.setter('height')); s.add_widget(b)
         return s,b
     def field(text='',size=15,color=WHITE,**kw):
-        return TextInput(text=text,multiline=False,font_size=sp(size),foreground_color=color,cursor_color=color,background_normal='',background_active='',background_color=(0,0,0,0),padding=[dp(7),dp(9)],**kw)
+        entry = TextInput(text=text,multiline=False,font_size=sp(size),foreground_color=color,cursor_color=color,background_normal='',background_active='',background_color=(0,0,0,0),padding=[dp(7),dp(9)],**kw)
+        def restore_navigation(widget, focused):
+            if not focused and platform == 'android':
+                Clock.schedule_once(lambda dt: hide_android_navigation() if not widget.focus else None, .6)
+        entry.bind(focus=restore_navigation)
+        return entry
 
     class MoneyMood(App):
         def build(self):
@@ -175,7 +252,7 @@ if __name__ == '__main__':
             with self.shade.canvas:
                 Color(*rgba('281a34',.42)); self.overlay=Rectangle(pos=self.shade.pos,size=self.shade.size)
             self.shade.bind(pos=self.resize_shade,size=self.resize_shade)
-            self.layer=BoxLayout(orientation='vertical',padding=dp(14),spacing=dp(8)); self.root_layer.add_widget(self.layer)
+            self.layer=BoxLayout(orientation='vertical',padding=safe_padding() if platform == 'android' else dp(14),spacing=dp(8)); self.root_layer.add_widget(self.layer)
             self.show_home(); Clock.schedule_interval(self.rotate_quote,20)
             Clock.schedule_interval(lambda dt:self.refresh(False),900)
             Clock.schedule_once(lambda dt:self.refresh(False),.5)
@@ -186,7 +263,13 @@ if __name__ == '__main__':
             try: save_json(self.prefs,{'base':self.base,'favorites':self.favorites,'amount':self.amount})
             except OSError: pass
         def on_pause(self): self.save(); return True
-        def on_resume(self): self.refresh(False)
+        def on_start(self):
+            Clock.schedule_once(lambda dt: hide_android_navigation(), 0.3)
+            Clock.schedule_once(lambda dt: hide_android_navigation(), 1.2)
+        def on_resume(self):
+            Clock.schedule_once(lambda dt: hide_android_navigation(), 0.3)
+            Clock.schedule_once(lambda dt: hide_android_navigation(), 1.2)
+            self.refresh(False)
         def on_stop(self): self.save()
         def rotate_quote(self,*a):
             self.quote=(self.quote+1)%len(QUOTES)
@@ -205,7 +288,16 @@ if __name__ == '__main__':
             card.add_widget(label('Я ВВОЖУ',12,rgba('79517d'),bold=True,size_hint_y=None,height=dp(18)))
             line=BoxLayout(size_hint_y=None,height=dp(47),spacing=dp(6))
             self.amount_input=field(self.amount,29,DARK,input_type='number',write_tab=False); line.add_widget(self.amount_input)
-            line.add_widget(button(self.base+'  ▾',lambda *_:self.open_picker('base'),DARK,WHITE,47,86,16)); card.add_widget(line)
+            selector=button(self.base+'   ',lambda *_:self.open_picker('base'),DARK,WHITE,47,86,16)
+            # A drawn chevron is independent of font glyph support.
+            with selector.canvas.after:
+                Color(*WHITE)
+                arrow=Line(points=[0,0,0,0,0,0],width=dp(1.25),cap='round',joint='round')
+            def position_arrow(*_):
+                x=selector.right-dp(14); y=selector.center_y
+                arrow.points=[x-dp(4),y+dp(2),x,y-dp(2),x+dp(4),y+dp(2)]
+            selector.bind(pos=position_arrow,size=position_arrow); position_arrow()
+            line.add_widget(selector); card.add_widget(line)
             card.add_widget(label(self.name(self.base),13,rgba('79517d'))); body.add_widget(card)
             title=BoxLayout(size_hint_y=None,height=dp(35),spacing=dp(4)); title.add_widget(label('Мои валюты',19)); title.add_widget(button('+ Выбрать',lambda *_:self.open_picker('favorites'),LIME,DARK,32,112,12)); body.add_widget(title)
             for code in self.favorites:
@@ -216,7 +308,7 @@ if __name__ == '__main__':
                 result=label('—',19,WHITE,'right'); result.size_hint_x=1.2; row.add_widget(result); self.results[code]=result; body.add_widget(row)
             if not self.results: body.add_widget(label('Добавь валюты через «Выбрать».',14,MUTED,size_hint_y=None,height=dp(52)))
             status=BoxLayout(size_hint_y=None,height=dp(52),spacing=dp(4)); self.status_label=label(self.status,11,self.status_color); status.add_widget(self.status_label); status.add_widget(button('Обновить',lambda *_:self.refresh(True),rgba('362440',.7),PINK,37,98,12)); body.add_widget(status)
-            body.add_widget(button('Rates By Exchange Rate API  ↗',lambda *_:webbrowser.open('https://www.exchangerate-api.com'),rgba('2c2037',.68),MUTED,28,size=10))
+            body.add_widget(button('Rates By Exchange Rate API',lambda *_:webbrowser.open('https://www.exchangerate-api.com'),rgba('2c2037',.68),MUTED,28,size=10))
             nav=BoxLayout(size_hint_y=None,height=dp(47),spacing=dp(4),padding=dp(3)); bg(nav,PANEL,20); nav.add_widget(button('Конвертер',lambda *_:None,rgba('51375d',.8),LIME,41,size=13)); nav.add_widget(button('Мои валюты',lambda *_:self.open_picker('favorites'),PANEL,WHITE,41,size=13)); self.layer.add_widget(nav)
             self.amount_input.bind(text=self.amount_changed); self.calculate()
         def amount_changed(self,obj,text): self.amount=text[:32]; self.calculate()
@@ -228,7 +320,7 @@ if __name__ == '__main__':
                 except (ValueError,KeyError,ZeroDivisionError,OverflowError): w.text='—'
         def open_picker(self,mode):
             self.screen=mode; self.layer.clear_widgets(); self.quote_label=None; self.status_label=None; self.results={}; self.pending=list(self.favorites)
-            header=BoxLayout(size_hint_y=None,height=dp(52),spacing=dp(6)); header.add_widget(button('‹',self.show_home,PANEL,LIME,48,44,28)); header.add_widget(label('Мои валюты' if mode=='favorites' else 'Основная валюта',22)); self.layer.add_widget(header)
+            header=BoxLayout(size_hint_y=None,height=dp(52),spacing=dp(6)); header.add_widget(button('<',self.show_home,PANEL,LIME,48,44,28)); header.add_widget(label('Мои валюты' if mode=='favorites' else 'Основная валюта',22)); self.layer.add_widget(header)
             pane=vbox(spacing=8,padding=dp(12)); bg(pane,PANEL,24); self.layer.add_widget(pane)
             search=field('',15,hint_text='Поиск: код или название',hint_text_color=MUTED,size_hint_y=None,height=dp(49)); bg(search,rgba('50365e',.95),15); pane.add_widget(search)
             self.count_label=label('',14,LIME,bold=True,size_hint_y=None,height=dp(28)); pane.add_widget(self.count_label)
@@ -247,7 +339,7 @@ if __name__ == '__main__':
                 chip=label(code,13,DARK,'center',True,size_hint_x=None,width=dp(51)); bg(chip,COLORS.get(code,LILAC),11); row.add_widget(chip)
                 row.add_widget(label(self.name(code),14,bold=True))
                 checked=code in self.pending if self.screen=='favorites' else code==self.base
-                row.add_widget(button('✓' if checked else ('+' if self.screen=='favorites' else '›'),lambda w,c=code:self.pick(c),LIME if checked else rgba('50365e'),DARK if checked else WHITE,40,42,18)); self.pick_list.add_widget(row)
+                row.add_widget(button('OK' if checked else ('+' if self.screen=='favorites' else '>'),lambda w,c=code:self.pick(c),LIME if checked else rgba('50365e'),DARK if checked else WHITE,40,42,18)); self.pick_list.add_widget(row)
             if not found: self.pick_list.add_widget(label('Ничего не найдено',14,MUTED,size_hint_y=None,height=dp(46)))
         def pick(self,c):
             if self.screen=='base':
